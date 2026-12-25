@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+
+# Environment & Secrets
+.env
+
+# Local Database & Runtime Logs
+*.db
+*.db-journal
+*.sqlite
+*.log
+
+# Demo / Temp Output
+demo_workspace/
+output_reports/
+
+# Build & Packaging
+build/
+dist/
+*.spec
+
+# Testing & Linting
+.pytest_cache/
+.ruff_cache/
+
+# IDE
+.vscode/
+.idea/

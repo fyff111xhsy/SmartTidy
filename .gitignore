@@ -12,6 +12,7 @@ env/
 .env
 
 # Local Database & Runtime Logs
+data/
 *.db
 *.db-journal
 *.sqlite

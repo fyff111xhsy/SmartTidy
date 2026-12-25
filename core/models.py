@@ -51,6 +51,26 @@ class PlanItem:
     source: PlanSource
     reason: str = ""
     selected: bool = True
+    requires_new_dir: bool = False
+    user_approved: bool = True
+
+
+@dataclass(slots=True)
+class LibraryCategoryProfile:
+    """图书馆中单个已有目录的扩展名画像（只读分析）。"""
+
+    name: str
+    path: Path
+    extension_counts: dict[str, int] = field(default_factory=dict)
+    total_files: int = 0
+
+
+@dataclass(slots=True)
+class LibraryProfile:
+    """现有“图书馆”目标目录的只读结构画像。"""
+
+    root_dir: Path
+    categories: list[LibraryCategoryProfile] = field(default_factory=list)
 
 
 @dataclass(slots=True)

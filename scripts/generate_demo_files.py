@@ -46,7 +46,25 @@ def generate_demo_workspace(base_dir: Path | None = None) -> Path:
     return target
 
 
+def generate_demo_library(base_dir: Path | None = None) -> Path:
+    """生成模拟的现有“图书馆”目标目录（含已分类文件夹和既有文件）。"""
+    lib = base_dir or (Path(__file__).resolve().parent.parent / "demo_library")
+    if lib.exists():
+        shutil.rmtree(lib)
+    (lib / "课程资料").mkdir(parents=True, exist_ok=True)
+    (lib / "课程资料" / "数据结构讲义.pdf").write_bytes(b"%PDF-1.4 existing course pdf")
+    (lib / "课程资料" / "操作系统复习.docx").write_bytes(b"DOCX existing review")
+    (lib / "生活照片").mkdir(parents=True, exist_ok=True)
+    (lib / "生活照片" / "毕业合照.jpg").write_bytes(b"\xff\xd8\xffexisting photo")
+    (lib / "生活照片" / "宿舍日常.png").write_bytes(b"\x89PNG\r\n\x1a\nexisting png")
+    (lib / "软件备份").mkdir(parents=True, exist_ok=True)
+    (lib / "软件备份" / "历史存档.zip").write_bytes(b"PK\x03\x04existing zip")
+    return lib
+
+
 if __name__ == "__main__":
     demo_path = generate_demo_workspace()
+    lib_path = generate_demo_library()
     print(f"已生成安全演示目录：{demo_path}")
-    print("请在 SmartTidy 中选择该目录进行扫描、预览、执行与一键撤销测试。")
+    print(f"已生成模拟图书馆目录：{lib_path}")
+    print("请在 SmartTidy 中选择 demo_workspace 扫描，并在“预览与执行”页尝试将 demo_library 设为目标目录（开启图书馆模式）。")

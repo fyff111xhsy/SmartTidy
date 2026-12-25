@@ -12,9 +12,10 @@ from core.ai_planner import enhance_plan_with_ai
 from core.config import AppConfig
 from core.db import HistoryDB
 from core.executor import execute_plan, undo_batch
+from core.library import generate_library_plan, scan_library
 from core.models import ExecutionReport, PlanItem, ScanResult
 from core.reporter import export_markdown_report
-from core.rules import generate_rule_plan
+from core.rules import generate_rule_plan, validate_target_directory
 from core.scanner import scan_directory
 
 
@@ -43,6 +44,7 @@ class MainWindow(ctk.CTk):
         ctk.set_default_color_theme("blue")
 
         self.selected_dir: Path | None = None
+        self.target_dir: Path | None = None
         self.last_scan: ScanResult | None = None
         self.current_plans: list[PlanItem] = []
         self.last_report: ExecutionReport | None = None
@@ -142,14 +144,38 @@ class MainWindow(ctk.CTk):
     def _build_preview_page(self) -> ctk.CTkFrame:
         page = ctk.CTkFrame(self.content, fg_color="transparent")
         page.grid_columnconfigure(0, weight=1)
-        page.grid_rowconfigure(2, weight=1)
+        page.grid_rowconfigure(4, weight=1)
 
         ctk.CTkLabel(page, text="2. 预览整理方案并安全执行", font=ctk.CTkFont(size=20, weight="bold")).grid(
             row=0, column=0, sticky="w", pady=(0, 12)
         )
 
+        # 目标存放位置与图书馆模式
+        target_bar = ctk.CTkFrame(page)
+        target_bar.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        target_bar.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(target_bar, text="存放位置：").grid(row=0, column=0, padx=(12, 4), pady=10)
+        self.target_dir_entry = ctk.CTkEntry(
+            target_bar, placeholder_text="留空则原地整理；也可指定外部目录或现有“图书馆”目录..."
+        )
+        self.target_dir_entry.grid(row=0, column=1, padx=4, pady=10, sticky="ew")
+        ctk.CTkButton(target_bar, text="选择目标...", width=92, command=self._choose_target_dir).grid(
+            row=0, column=2, padx=4, pady=10
+        )
+        ctk.CTkButton(
+            target_bar, text="清空", width=56, fg_color="gray45", hover_color="gray35", command=self._clear_target_dir
+        ).grid(row=0, column=3, padx=(0, 12), pady=10)
+
+        self.library_mode_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            target_bar,
+            text="图书馆归档模式（检测现有分类目录，不改动已有文件，无匹配目录时先请示）",
+            variable=self.library_mode_var,
+        ).grid(row=1, column=0, columnspan=4, padx=12, pady=(0, 10), sticky="w")
+
         actions = ctk.CTkFrame(page)
-        actions.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        actions.grid(row=2, column=0, sticky="ew", pady=(0, 8))
 
         self.mode_var = ctk.StringVar(value="type")
         ctk.CTkOptionMenu(actions, variable=self.mode_var, values=["type", "month", "hybrid"], width=110).pack(
@@ -164,8 +190,31 @@ class MainWindow(ctk.CTk):
             actions, text="安全执行整理", fg_color="#1f6aa5", command=self._execute_current_plan
         ).pack(side="right", padx=12, pady=10)
 
+        # 图书馆模式“请示新建目录”审批栏
+        self.approval_bar = ctk.CTkFrame(page, fg_color=("#fff4cc", "#3d3315"))
+        self.approval_label = ctk.CTkLabel(
+            self.approval_bar, text="", anchor="w", font=ctk.CTkFont(size=12, weight="bold")
+        )
+        self.approval_label.pack(side="left", padx=12, pady=8)
+        ctk.CTkButton(
+            self.approval_bar,
+            text="跳过待请示项",
+            width=105,
+            fg_color="gray45",
+            hover_color="gray35",
+            command=lambda: self._set_new_dir_approval(False),
+        ).pack(side="right", padx=(4, 12), pady=6)
+        ctk.CTkButton(
+            self.approval_bar,
+            text="批准新建缺失目录",
+            width=130,
+            fg_color="#b86b00",
+            hover_color="#8f5300",
+            command=lambda: self._set_new_dir_approval(True),
+        ).pack(side="right", padx=4, pady=6)
+
         self.preview_box = ctk.CTkTextbox(page, font=ctk.CTkFont(size=12))
-        self.preview_box.grid(row=2, column=0, sticky="nsew")
+        self.preview_box.grid(row=4, column=0, sticky="nsew")
         self.preview_box.insert("end", "尚未生成整理方案。请先在“扫描与体检”页扫描目录，再点击“生成预览方案”。\n")
         return page
 
@@ -259,36 +308,118 @@ class MainWindow(ctk.CTk):
         self.scan_btn.configure(state="normal", text="开始扫描")
         messagebox.showerror("扫描失败", message)
 
+    def _choose_target_dir(self) -> None:
+        chosen = filedialog.askdirectory(title="选择整理后存放位置（或现有图书馆目录）")
+        if chosen:
+            self.target_dir_entry.delete(0, "end")
+            self.target_dir_entry.insert(0, chosen)
+
+    def _clear_target_dir(self) -> None:
+        self.target_dir_entry.delete(0, "end")
+
+    def _render_preview(self, notice: str) -> None:
+        assert self.last_scan is not None
+        out_root = self.target_dir or self.last_scan.root_dir
+        pending_new_dirs = sorted(
+            {p.category for p in self.current_plans if p.requires_new_dir and not p.user_approved}
+        )
+        if pending_new_dirs:
+            names = "、".join(pending_new_dirs)
+            self.approval_label.configure(
+                text=f"⚠ 检测到图书馆缺少以下目录：{names}（默认跳过，请示确认）"
+            )
+            self.approval_bar.grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        else:
+            self.approval_bar.grid_forget()
+
+        self.preview_box.delete("1.0", "end")
+        selected_count = sum(1 for p in self.current_plans if p.selected)
+        self.preview_box.insert(
+            "end",
+            f"{notice}\n输出目录：{out_root}\n共 {len(self.current_plans)} 项（当前勾选执行 {selected_count} 项）：\n\n",
+        )
+        for idx, p in enumerate(self.current_plans, start=1):
+            rel_src = p.source_path.relative_to(self.last_scan.root_dir)
+            try:
+                rel_dst = p.target_path.relative_to(out_root)
+            except ValueError:
+                rel_dst = p.target_path
+            if p.requires_new_dir and not p.user_approved:
+                tag = "[需请示新建-默认跳过]"
+            elif p.requires_new_dir and p.user_approved:
+                tag = "[已批准新建目录]"
+            else:
+                tag = f"[{p.source}/{p.action}]"
+            self.preview_box.insert("end", f"{idx:03d}. {tag} {rel_src}  →  {rel_dst}\n")
+
+    def _set_new_dir_approval(self, approved: bool) -> None:
+        if not self.current_plans or not self.last_scan:
+            return
+        for p in self.current_plans:
+            if p.requires_new_dir:
+                p.user_approved = approved
+                p.selected = approved
+        notice = "已批准新建缺失目录，执行时将自动创建。" if approved else "已设为跳过所有需新建目录的文件。"
+        self._render_preview(notice)
+
     def _generate_plan(self) -> None:
         if not self.last_scan:
             messagebox.showwarning("提示", "请先完成目录扫描。")
             return
-        plans = generate_rule_plan(self.last_scan, mode=self.mode_var.get())  # type: ignore[arg-type]
-        notice = "已使用本地规则生成方案。"
+
+        raw_target = self.target_dir_entry.get().strip()
+        target_path = Path(raw_target) if raw_target else None
+        try:
+            resolved_target = validate_target_directory(self.last_scan.root_dir, target_path)
+        except ValueError as exc:
+            messagebox.showerror("目标目录无效", str(exc))
+            return
+
+        self.target_dir = resolved_target
+        if self.library_mode_var.get():
+            if not raw_target:
+                messagebox.showwarning("提示", "开启“图书馆归档模式”时，请先选择现有的图书馆目标目录。")
+                return
+            try:
+                profile = scan_library(resolved_target)
+            except OSError as exc:
+                messagebox.showerror("无法读取图书馆目录", str(exc))
+                return
+            plans = generate_library_plan(self.last_scan, profile)
+            cat_names = "、".join(c.name for c in profile.categories) or "（空目录）"
+            notice = f"图书馆模式：检测到现有目录 {cat_names}。"
+        else:
+            plans = generate_rule_plan(
+                self.last_scan,
+                mode=self.mode_var.get(),  # type: ignore[arg-type]
+                target_root=resolved_target,
+            )
+            notice = "已使用本地规则生成方案。"
+
         if self.use_ai_var.get():
-            ai_res = enhance_plan_with_ai(plans, self.config, root_dir=self.last_scan.root_dir)
+            ai_res = enhance_plan_with_ai(plans, self.config, root_dir=resolved_target)
             plans = ai_res.plans
-            notice = ai_res.notice
+            notice = f"{notice} {ai_res.notice}"
 
         self.current_plans = plans
-        self.preview_box.delete("1.0", "end")
-        self.preview_box.insert("end", f"{notice}\n共 {len(plans)} 项待处理：\n\n")
-        for idx, p in enumerate(plans, start=1):
-            rel_src = p.source_path.relative_to(self.last_scan.root_dir)
-            rel_dst = p.target_path.relative_to(self.last_scan.root_dir)
-            self.preview_box.insert("end", f"{idx:03d}. [{p.source}/{p.action}] {rel_src}  →  {rel_dst}\n")
+        self._render_preview(notice)
 
     def _execute_current_plan(self) -> None:
         if not self.selected_dir or not self.current_plans:
             messagebox.showwarning("提示", "请先生成预览方案。")
             return
-        if not messagebox.askyesno("确认执行", f"将安全移动 {len(self.current_plans)} 个文件（可随时撤销），是否继续？"):
+        selected_count = sum(1 for p in self.current_plans if p.selected)
+        if selected_count == 0:
+            messagebox.showinfo("提示", "当前没有已勾选待执行的文件（如需新建目录请先点击“批准新建缺失目录”）。")
+            return
+        if not messagebox.askyesno("确认执行", f"将安全移动 {selected_count} 个文件（可随时撤销），是否继续？"):
             return
         report = execute_plan(self.selected_dir, self.current_plans, db=self.db)
         self.last_report = report
         report_path = self.config.data_dir / f"report_{report.batch_id}.md"
         export_markdown_report(report, report_path)
         self.current_plans = []
+        self.approval_bar.grid_forget()
         messagebox.showinfo(
             "执行完成",
             f"批次 {report.batch_id} 完成！\n成功：{report.success_count} | 跳过：{report.skipped_count} | 失败：{report.failed_count}\n"

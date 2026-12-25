@@ -41,17 +41,34 @@ def _build_target_path(
     return root_dir / category / month_folder / item.name
 
 
+def validate_target_directory(source_root: Path, target_root: Path | None) -> Path:
+    """校验整理目标目录是否安全（防止目标目录嵌套在源目录内部造成循环）。"""
+    src = source_root.expanduser().resolve()
+    if target_root is None:
+        return src
+    dst = target_root.expanduser().resolve()
+    if dst == src:
+        return src
+    try:
+        dst.relative_to(src)
+    except ValueError:
+        return dst
+    raise ValueError(f"目标存放目录不能位于源目录内部：{dst}")
+
+
 def generate_rule_plan(
     scan_result: ScanResult,
     *,
     mode: OrganizeMode = "type",
     categories: dict[str, tuple[str, ...]] = DEFAULT_CATEGORIES,
+    target_root: Path | None = None,
 ) -> list[PlanItem]:
-    """根据本地规则生成待预览的整理方案。"""
+    """根据本地规则生成待预览的整理方案（支持指定外部目标目录）。"""
+    output_root = validate_target_directory(scan_result.root_dir, target_root)
     plans: list[PlanItem] = []
     for item in scan_result.files:
         if item.is_duplicate_extra:
-            target = _build_target_path(scan_result.root_dir, item, DUPLICATE_QUARANTINE_DIR, mode)
+            target = _build_target_path(output_root, item, DUPLICATE_QUARANTINE_DIR, mode)
             plans.append(
                 PlanItem(
                     source_path=item.path,
@@ -66,7 +83,7 @@ def generate_rule_plan(
             continue
 
         category = classify_by_extension(item.extension, categories)
-        target = _build_target_path(scan_result.root_dir, item, category, mode)
+        target = _build_target_path(output_root, item, category, mode)
         if target.resolve() == item.path.resolve():
             continue
 

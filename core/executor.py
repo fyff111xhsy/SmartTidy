@@ -45,6 +45,19 @@ def execute_plan(
         if on_progress:
             on_progress(idx, total, f"正在处理：{plan.source_path.name}")
 
+        if plan.requires_new_dir and not plan.user_approved:
+            skipped_count += 1
+            records.append(
+                OperationRecord(
+                    source_path=str(plan.source_path),
+                    target_path=str(plan.target_path),
+                    action=plan.action,
+                    status="skipped",
+                    message="需新建目录，但用户尚未批准，已安全跳过",
+                )
+            )
+            continue
+
         if not plan.source_path.exists():
             skipped_count += 1
             records.append(

@@ -19,6 +19,7 @@ env/
 
 # Demo / Temp Output
 demo_workspace/
+demo_library/
 output_reports/
 
 # Build & Packaging

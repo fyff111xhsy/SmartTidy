@@ -18,14 +18,20 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 
 from core.ai_planner import enhance_plan_with_ai
-from core.config import DEFAULT_CATEGORIES, AppConfig
+from core.config import AppConfig
 from core.db import HistoryDB
 from core.executor import execute_plan, undo_batch
 from core.library import generate_library_plan, scan_library
 from core.models import ExecutionReport, PlanItem, ScanResult
-from core.reporter import export_markdown_report
+from core.reporter import export_csv_report, export_markdown_report
 from core.rules import generate_rule_plan, validate_target_directory
 from core.scanner import scan_directory
+from core.settings import (
+    RULE_PROFILES,
+    UserSettings,
+    clone_profile_categories,
+    parse_extensions,
+)
 from ui import theme
 
 
@@ -64,12 +70,13 @@ class MainWindow(ctk.CTk):
         super().__init__()
         self.config = config
         self.db = db
+        self.user_settings = UserSettings.load(config.settings_path)
 
         # 窗口基础参数
         self.title("SmartTidy · 智能文件整理助手")
         self.geometry("1100x720")
         self.minsize(900, 580)
-        ctk.set_appearance_mode("System")
+        ctk.set_appearance_mode(self.user_settings.appearance_mode)
         ctk.set_default_color_theme("blue")
         self.configure(fg_color=theme.COLOR_BG)
 
@@ -164,6 +171,8 @@ class MainWindow(ctk.CTk):
             progress_color=theme.COLOR_PRIMARY,
             command=self._toggle_appearance,
         )
+        if self.user_settings.appearance_mode == "Dark":
+            self.theme_switch.select()
         self.theme_switch.pack(anchor="w")
 
         # 右侧主内容容器
@@ -180,7 +189,12 @@ class MainWindow(ctk.CTk):
         }
 
     def _toggle_appearance(self) -> None:
-        ctk.set_appearance_mode("Dark" if self.theme_switch.get() else "Light")
+        mode = "Dark" if self.theme_switch.get() else "Light"
+        self.user_settings.appearance_mode = mode  # type: ignore[assignment]
+        ctk.set_appearance_mode(mode)
+        self.user_settings.save(self.config.settings_path)
+        if hasattr(self, "pref_appearance_var"):
+            self.pref_appearance_var.set(mode)
 
     def _show_page(self, key: str) -> None:
         """切换当前视图并同步侧边栏选中高亮。"""
@@ -420,7 +434,7 @@ class MainWindow(ctk.CTk):
         opt_row = ctk.CTkFrame(cfg_card, fg_color="transparent")
         opt_row.grid(row=1, column=0, columnspan=4, sticky="ew", padx=14, pady=(4, 12))
 
-        self.mode_var = ctk.StringVar(value="type")
+        self.mode_var = ctk.StringVar(value=self.user_settings.default_organize_mode)
         ctk.CTkOptionMenu(
             opt_row,
             variable=self.mode_var,
@@ -660,32 +674,230 @@ class MainWindow(ctk.CTk):
         return page
 
     # =========================================================================
-    # 页面 4：规则与设置
+    # 页面 4：规则与设置（常规偏好 + 人群画像预设 + 自定义规则编辑器）
     # =========================================================================
     def _build_settings_page(self) -> ctk.CTkFrame:
         page = ctk.CTkFrame(self.content, fg_color="transparent")
         page.grid_columnconfigure(0, weight=1)
+        page.grid_rowconfigure(1, weight=1)
 
+        header = ctk.CTkFrame(page, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         ctk.CTkLabel(
-            page,
-            text="规则与运行环境",
+            header,
+            text="规则与偏好设置",
             font=ctk.CTkFont(size=24, weight="bold"),
             text_color=theme.COLOR_TEXT,
-        ).grid(row=0, column=0, sticky="w", pady=(0, 14))
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            header,
+            text="配置常规软件偏好、选择适合你的人群分类画像，或自由编写专属分类规则。",
+            font=ctk.CTkFont(size=13),
+            text_color=theme.COLOR_TEXT_SECONDARY,
+        ).pack(anchor="w", pady=(2, 0))
 
-        # 运行配置卡片
-        env_card = ctk.CTkFrame(
-            page,
+        scroll = ctk.CTkScrollableFrame(page, fg_color="transparent")
+        scroll.grid(row=1, column=0, sticky="nsew")
+        scroll.grid_columnconfigure(0, weight=1)
+
+        # ---- 卡片 1：常规软件设置 ----
+        pref_card = ctk.CTkFrame(
+            scroll,
             fg_color=theme.COLOR_SURFACE,
             corner_radius=theme.RADIUS_CARD,
             border_width=1,
             border_color=theme.COLOR_BORDER,
         )
-        env_card.grid(row=1, column=0, sticky="ew", pady=(0, 16))
+        pref_card.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        pref_card.grid_columnconfigure(1, weight=1)
+        pref_card.grid_columnconfigure(3, weight=1)
+
+        ctk.CTkLabel(
+            pref_card, text="常规设置", font=ctk.CTkFont(size=14, weight="bold"), text_color=theme.COLOR_TEXT
+        ).grid(row=0, column=0, columnspan=4, padx=16, pady=(14, 10), sticky="w")
+
+        self.pref_appearance_var = ctk.StringVar(value=self.user_settings.appearance_mode)
+        self.pref_mode_var = ctk.StringVar(value=self.user_settings.default_organize_mode)
+        self.pref_subdirs_var = ctk.BooleanVar(value=self.user_settings.include_subdirs)
+        self.pref_dup_var = ctk.BooleanVar(value=self.user_settings.detect_duplicates)
+        self.pref_export_var = ctk.StringVar(value=self.user_settings.auto_export_format)
+
+        ctk.CTkLabel(pref_card, text="界面主题", font=ctk.CTkFont(size=12), text_color=theme.COLOR_TEXT_SECONDARY).grid(
+            row=1, column=0, padx=(16, 8), pady=6, sticky="w"
+        )
+        ctk.CTkOptionMenu(
+            pref_card, variable=self.pref_appearance_var, values=["System", "Light", "Dark"], width=120, height=30
+        ).grid(row=1, column=1, padx=4, pady=6, sticky="w")
+
+        ctk.CTkLabel(pref_card, text="默认归档方式", font=ctk.CTkFont(size=12), text_color=theme.COLOR_TEXT_SECONDARY).grid(
+            row=1, column=2, padx=(16, 8), pady=6, sticky="w"
+        )
+        ctk.CTkOptionMenu(
+            pref_card, variable=self.pref_mode_var, values=["type", "month", "hybrid"], width=120, height=30
+        ).grid(row=1, column=3, padx=(4, 16), pady=6, sticky="w")
+
+        ctk.CTkLabel(pref_card, text="报告自动导出", font=ctk.CTkFont(size=12), text_color=theme.COLOR_TEXT_SECONDARY).grid(
+            row=2, column=0, padx=(16, 8), pady=6, sticky="w"
+        )
+        ctk.CTkOptionMenu(
+            pref_card,
+            variable=self.pref_export_var,
+            values=["markdown", "csv", "both", "none"],
+            width=120,
+            height=30,
+        ).grid(row=2, column=1, padx=4, pady=6, sticky="w")
+
+        ctk.CTkCheckBox(
+            pref_card, text="扫描包含子文件夹", variable=self.pref_subdirs_var, font=ctk.CTkFont(size=12)
+        ).grid(row=2, column=2, padx=(16, 8), pady=6, sticky="w")
+        ctk.CTkCheckBox(
+            pref_card, text="自动检测重复文件", variable=self.pref_dup_var, font=ctk.CTkFont(size=12)
+        ).grid(row=2, column=3, padx=(4, 16), pady=6, sticky="w")
+
+        btn_row = ctk.CTkFrame(pref_card, fg_color="transparent")
+        btn_row.grid(row=3, column=0, columnspan=4, sticky="ew", padx=16, pady=(8, 14))
+        ctk.CTkButton(
+            btn_row,
+            text="保存常规设置",
+            width=116,
+            height=32,
+            corner_radius=theme.RADIUS_BTN,
+            fg_color=theme.COLOR_PRIMARY,
+            hover_color=theme.COLOR_PRIMARY_HOVER,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._save_general_settings,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            btn_row,
+            text="恢复默认设置",
+            width=108,
+            height=32,
+            corner_radius=theme.RADIUS_BTN,
+            fg_color=theme.COLOR_SURFACE_MUTED,
+            hover_color=theme.COLOR_BORDER,
+            text_color=theme.COLOR_TEXT,
+            command=self._reset_all_settings,
+        ).pack(side="left")
+
+        # ---- 卡片 2：人群画像分类预设 ----
+        profile_card = ctk.CTkFrame(
+            scroll,
+            fg_color=theme.COLOR_SURFACE,
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=theme.COLOR_BORDER,
+        )
+        profile_card.grid(row=1, column=0, sticky="ew", pady=(0, 14))
+        profile_card.grid_columnconfigure(0, weight=1)
+
+        p_head = ctk.CTkFrame(profile_card, fg_color="transparent")
+        p_head.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 8))
+        ctk.CTkLabel(
+            p_head, text="人群画像分类预设", font=ctk.CTkFont(size=14, weight="bold"), text_color=theme.COLOR_TEXT
+        ).pack(side="left")
+        ctk.CTkButton(
+            p_head,
+            text="复制当前预设到自定义区 →",
+            height=28,
+            corner_radius=theme.RADIUS_BADGE,
+            fg_color=theme.NAV_ACTIVE_BG,
+            hover_color=theme.COLOR_BORDER,
+            text_color=theme.NAV_ACTIVE_FG,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._copy_profile_to_custom,
+        ).pack(side="right")
+
+        profile_grid = ctk.CTkFrame(profile_card, fg_color="transparent")
+        profile_grid.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 6))
+        self.profile_buttons: dict[str, ctk.CTkButton] = {}
+        for idx, (pkey, pdata) in enumerate(RULE_PROFILES.items()):
+            r, c = divmod(idx, 3)
+            profile_grid.grid_columnconfigure(c, weight=1)
+            btn = ctk.CTkButton(
+                profile_grid,
+                text=str(pdata["label"]),
+                height=34,
+                corner_radius=theme.RADIUS_BTN,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                border_width=1,
+                border_color=theme.COLOR_BORDER,
+                command=lambda k=pkey: self._select_rule_profile(k),
+            )
+            btn.grid(row=r, column=c, padx=4, pady=4, sticky="ew")
+            self.profile_buttons[pkey] = btn
+
+        self.profile_desc_label = ctk.CTkLabel(
+            profile_card,
+            text="",
+            anchor="w",
+            font=ctk.CTkFont(size=12),
+            text_color=theme.COLOR_TEXT_SECONDARY,
+        )
+        self.profile_desc_label.grid(row=2, column=0, padx=18, pady=(2, 12), sticky="w")
+
+        # ---- 卡片 3：当前生效规则 & 自定义规则编辑器 ----
+        rules_card = ctk.CTkFrame(
+            scroll,
+            fg_color=theme.COLOR_SURFACE,
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=theme.COLOR_BORDER,
+        )
+        rules_card.grid(row=2, column=0, sticky="ew", pady=(0, 14))
+        rules_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            rules_card,
+            text="当前分类规则预览与自定义编辑",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=theme.COLOR_TEXT,
+        ).grid(row=0, column=0, padx=16, pady=(14, 8), sticky="w")
+
+        # 自定义新增/更新输入区
+        editor = ctk.CTkFrame(rules_card, fg_color=theme.COLOR_SURFACE_MUTED, corner_radius=theme.RADIUS_BTN)
+        editor.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 10))
+        editor.grid_columnconfigure(1, weight=1)
+
+        self.custom_cat_entry = ctk.CTkEntry(
+            editor, width=140, height=32, corner_radius=theme.RADIUS_BADGE, placeholder_text="分类名，如：发票"
+        )
+        self.custom_cat_entry.grid(row=0, column=0, padx=(10, 6), pady=10)
+        self.custom_ext_entry = ctk.CTkEntry(
+            editor,
+            height=32,
+            corner_radius=theme.RADIUS_BADGE,
+            placeholder_text="扩展名（空格或逗号分隔），如：pdf ofd xlsx",
+        )
+        self.custom_ext_entry.grid(row=0, column=1, padx=4, pady=10, sticky="ew")
+        ctk.CTkButton(
+            editor,
+            text="添加 / 更新",
+            width=96,
+            height=32,
+            corner_radius=theme.RADIUS_BADGE,
+            fg_color=theme.COLOR_PRIMARY,
+            hover_color=theme.COLOR_PRIMARY_HOVER,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._add_or_update_custom_rule,
+        ).grid(row=0, column=2, padx=(6, 10), pady=10)
+
+        self.rules_list_frame = ctk.CTkFrame(rules_card, fg_color="transparent")
+        self.rules_list_frame.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 14))
+        self.rules_list_frame.grid_columnconfigure(1, weight=1)
+
+        # ---- 卡片 4：运行环境（.env 状态）----
+        env_card = ctk.CTkFrame(
+            scroll,
+            fg_color=theme.COLOR_SURFACE,
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=theme.COLOR_BORDER,
+        )
+        env_card.grid(row=3, column=0, sticky="ew")
         env_card.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
-            env_card, text="运行配置（来自 .env）", font=ctk.CTkFont(size=14, weight="bold"), text_color=theme.COLOR_TEXT
+            env_card, text="AI 与本地环境（来自 .env）", font=ctk.CTkFont(size=14, weight="bold"), text_color=theme.COLOR_TEXT
         ).grid(row=0, column=0, columnspan=2, padx=16, pady=(14, 10), sticky="w")
 
         rows = [
@@ -693,49 +905,158 @@ class MainWindow(ctk.CTk):
             ("DeepSeek 地址", self.config.ai_base_url),
             ("模型名称", self.config.ai_model),
             ("API Key 状态", "已配置" if self.config.has_valid_ai_key else "未配置（自动降级本地规则）"),
-            ("本地数据库路径", str(self.config.db_path)),
+            ("本地数据库", str(self.config.db_path)),
+            ("偏好设置文件", str(self.config.settings_path)),
         ]
         for idx, (label, val) in enumerate(rows, start=1):
             ctk.CTkLabel(
                 env_card, text=label, font=ctk.CTkFont(size=12), text_color=theme.COLOR_TEXT_SECONDARY
-            ).grid(row=idx, column=0, padx=16, pady=5, sticky="w")
+            ).grid(row=idx, column=0, padx=16, pady=4, sticky="w")
             ctk.CTkLabel(
                 env_card, text=val, font=ctk.CTkFont(size=12, weight="bold"), text_color=theme.COLOR_TEXT
-            ).grid(row=idx, column=1, padx=16, pady=5, sticky="w")
+            ).grid(row=idx, column=1, padx=16, pady=4, sticky="w")
         ctk.CTkLabel(
             env_card,
-            text="提示：修改根目录 .env 文件并重启软件即可生效。AI 模式仅上传文件名元信息，不读取文件内容。",
+            text="提示：修改根目录 .env 并重启软件即可切换 API。AI 模式仅上传文件名元信息，不读取文件内容。",
             font=ctk.CTkFont(size=11),
             text_color=theme.COLOR_TEXT_MUTED,
-        ).grid(row=len(rows) + 1, column=0, columnspan=2, padx=16, pady=(8, 14), sticky="w")
+        ).grid(row=len(rows) + 1, column=0, columnspan=2, padx=16, pady=(6, 14), sticky="w")
 
-        # 默认分类映射卡片
-        rules_card = ctk.CTkFrame(
-            page,
-            fg_color=theme.COLOR_SURFACE,
-            corner_radius=theme.RADIUS_CARD,
-            border_width=1,
-            border_color=theme.COLOR_BORDER,
-        )
-        rules_card.grid(row=2, column=0, sticky="ew")
-        rules_card.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(
-            rules_card, text="默认分类规则映射", font=ctk.CTkFont(size=14, weight="bold"), text_color=theme.COLOR_TEXT
-        ).grid(row=0, column=0, columnspan=2, padx=16, pady=(14, 10), sticky="w")
+        self._refresh_settings_rules_ui()
+        return page
 
-        for idx, (cat, exts) in enumerate(DEFAULT_CATEGORIES.items(), start=1):
-            _make_badge(rules_card, cat, theme.BADGE_NEUTRAL_BG, theme.BADGE_NEUTRAL_FG).grid(
-                row=idx, column=0, padx=16, pady=5, sticky="w"
+    def _save_general_settings(self) -> None:
+        self.user_settings.appearance_mode = self.pref_appearance_var.get()  # type: ignore[assignment]
+        self.user_settings.default_organize_mode = self.pref_mode_var.get()  # type: ignore[assignment]
+        self.user_settings.include_subdirs = bool(self.pref_subdirs_var.get())
+        self.user_settings.detect_duplicates = bool(self.pref_dup_var.get())
+        self.user_settings.auto_export_format = self.pref_export_var.get()  # type: ignore[assignment]
+        self.user_settings.save(self.config.settings_path)
+
+        ctk.set_appearance_mode(self.user_settings.appearance_mode)
+        if self.user_settings.appearance_mode == "Dark":
+            self.theme_switch.select()
+        else:
+            self.theme_switch.deselect()
+        self.mode_var.set(self.user_settings.default_organize_mode)
+        messagebox.showinfo("已保存", "常规设置已保存到本地。")
+
+    def _reset_all_settings(self) -> None:
+        if not messagebox.askyesno("恢复默认", "确定将常规设置和自定义规则恢复为默认值吗？"):
+            return
+        self.user_settings = UserSettings()
+        self.user_settings.save(self.config.settings_path)
+        self.pref_appearance_var.set(self.user_settings.appearance_mode)
+        self.pref_mode_var.set(self.user_settings.default_organize_mode)
+        self.pref_subdirs_var.set(self.user_settings.include_subdirs)
+        self.pref_dup_var.set(self.user_settings.detect_duplicates)
+        self.pref_export_var.set(self.user_settings.auto_export_format)
+        self.mode_var.set(self.user_settings.default_organize_mode)
+        ctk.set_appearance_mode(self.user_settings.appearance_mode)
+        self._refresh_settings_rules_ui()
+        messagebox.showinfo("已恢复", "已恢复为默认设置。")
+
+    def _select_rule_profile(self, profile_key: str) -> None:
+        self.user_settings.active_profile = profile_key  # type: ignore[assignment]
+        self.user_settings.save(self.config.settings_path)
+        self._refresh_settings_rules_ui()
+
+    def _copy_profile_to_custom(self) -> None:
+        base_key = self.user_settings.active_profile
+        if base_key == "custom":
+            messagebox.showinfo("提示", "当前已在自定义规则模式，可直接编辑下方规则。")
+            return
+        self.user_settings.custom_categories = clone_profile_categories(base_key)
+        self.user_settings.active_profile = "custom"
+        self.user_settings.save(self.config.settings_path)
+        self._refresh_settings_rules_ui()
+        messagebox.showinfo("已复制", f"已将「{RULE_PROFILES[base_key]['label']}」复制到自定义区，你可以自由增删修改。")
+
+    def _add_or_update_custom_rule(self) -> None:
+        cat_name = self.custom_cat_entry.get().strip()
+        raw_exts = self.custom_ext_entry.get().strip()
+        if not cat_name:
+            messagebox.showwarning("提示", "请输入分类名称（例如：发票、论文、设计稿）。")
+            return
+        exts = parse_extensions(raw_exts)
+        if not exts:
+            messagebox.showwarning("提示", "请输入至少一个有效扩展名（例如：pdf docx 或 .jpg）。")
+            return
+
+        if self.user_settings.active_profile != "custom":
+            self.user_settings.custom_categories = clone_profile_categories(self.user_settings.active_profile)
+            self.user_settings.active_profile = "custom"
+
+        self.user_settings.custom_categories[cat_name] = exts
+        self.user_settings.save(self.config.settings_path)
+        self.custom_cat_entry.delete(0, "end")
+        self.custom_ext_entry.delete(0, "end")
+        self._refresh_settings_rules_ui()
+
+    def _load_rule_into_editor(self, cat_name: str, exts: tuple[str, ...]) -> None:
+        self.custom_cat_entry.delete(0, "end")
+        self.custom_cat_entry.insert(0, cat_name)
+        self.custom_ext_entry.delete(0, "end")
+        self.custom_ext_entry.insert(0, " ".join(exts))
+
+    def _delete_custom_rule(self, cat_name: str) -> None:
+        if self.user_settings.active_profile != "custom":
+            self.user_settings.custom_categories = clone_profile_categories(self.user_settings.active_profile)
+            self.user_settings.active_profile = "custom"
+        self.user_settings.custom_categories.pop(cat_name, None)
+        self.user_settings.save(self.config.settings_path)
+        self._refresh_settings_rules_ui()
+
+    def _refresh_settings_rules_ui(self) -> None:
+        active_key = self.user_settings.active_profile
+        for key, btn in self.profile_buttons.items():
+            if key == active_key:
+                btn.configure(fg_color=theme.NAV_ACTIVE_BG, text_color=theme.NAV_ACTIVE_FG, border_color=theme.COLOR_PRIMARY)
+            else:
+                btn.configure(fg_color=theme.COLOR_SURFACE_MUTED, text_color=theme.COLOR_TEXT_SECONDARY, border_color=theme.COLOR_BORDER)
+
+        profile = RULE_PROFILES[active_key]
+        self.profile_desc_label.configure(text=f"当前画像：{profile['label']} — {profile['description']}")
+
+        for w in self.rules_list_frame.winfo_children():
+            w.destroy()
+
+        active_categories = self.user_settings.get_active_categories()
+        for row_idx, (cat, exts) in enumerate(active_categories.items()):
+            _make_badge(self.rules_list_frame, cat, theme.BADGE_NEUTRAL_BG, theme.BADGE_NEUTRAL_FG).grid(
+                row=row_idx, column=0, padx=(0, 8), pady=4, sticky="w"
             )
             ctk.CTkLabel(
-                rules_card,
+                self.rules_list_frame,
                 text="  ".join(exts),
                 font=ctk.CTkFont(size=12),
                 text_color=theme.COLOR_TEXT_SECONDARY,
                 anchor="w",
-            ).grid(row=idx, column=1, padx=8, pady=5, sticky="w")
-        ctk.CTkFrame(rules_card, height=8, fg_color="transparent").grid(row=len(DEFAULT_CATEGORIES) + 1, column=0)
-        return page
+            ).grid(row=row_idx, column=1, padx=4, pady=4, sticky="w")
+            ctk.CTkButton(
+                self.rules_list_frame,
+                text="编辑",
+                width=48,
+                height=24,
+                corner_radius=theme.RADIUS_BADGE,
+                fg_color="transparent",
+                hover_color=theme.COLOR_SURFACE_MUTED,
+                text_color=theme.NAV_ACTIVE_FG,
+                font=ctk.CTkFont(size=11),
+                command=lambda c=cat, e=exts: self._load_rule_into_editor(c, e),
+            ).grid(row=row_idx, column=2, padx=(4, 2), pady=4)
+            ctk.CTkButton(
+                self.rules_list_frame,
+                text="删除",
+                width=48,
+                height=24,
+                corner_radius=theme.RADIUS_BADGE,
+                fg_color="transparent",
+                hover_color=theme.BADGE_ERROR_BG,
+                text_color=theme.BADGE_ERROR_FG,
+                font=ctk.CTkFont(size=11),
+                command=lambda c=cat: self._delete_custom_rule(c),
+            ).grid(row=row_idx, column=3, padx=(2, 0), pady=4)
 
     # =========================================================================
     # 交互逻辑：扫描
@@ -755,9 +1076,16 @@ class MainWindow(ctk.CTk):
         self.scan_btn.configure(state="disabled", text="扫描中...")
         self._render_scan_empty(f"正在后台扫描：{target} ...")
 
+        include_subdirs = self.user_settings.include_subdirs
+        detect_duplicates = self.user_settings.detect_duplicates
+
         def worker() -> None:
             try:
-                result = scan_directory(target)
+                result = scan_directory(
+                    target,
+                    include_subdirs=include_subdirs,
+                    detect_duplicates=detect_duplicates,
+                )
                 self.after(0, lambda: self._on_scan_done(result))
             except Exception as exc:  # noqa: BLE001
                 err_msg = str(exc)
@@ -1031,6 +1359,8 @@ class MainWindow(ctk.CTk):
             messagebox.showerror("目标目录无效", str(exc))
             return
 
+        active_categories = self.user_settings.get_active_categories()
+        profile_label = RULE_PROFILES[self.user_settings.active_profile]["label"]
         self.target_dir = resolved_target
         if self.library_mode_var.get():
             if not raw_target:
@@ -1041,16 +1371,17 @@ class MainWindow(ctk.CTk):
             except OSError as exc:
                 messagebox.showerror("无法读取图书馆目录", str(exc))
                 return
-            plans = generate_library_plan(self.last_scan, profile)
+            plans = generate_library_plan(self.last_scan, profile, categories=active_categories)
             cat_names = "、".join(c.name for c in profile.categories) or "空目录"
-            notice = f"图书馆模式 · 已识别：{cat_names}"
+            notice = f"图书馆模式（画像：{profile_label}）· 已识别：{cat_names}"
         else:
             plans = generate_rule_plan(
                 self.last_scan,
                 mode=self.mode_var.get(),  # type: ignore[arg-type]
+                categories=active_categories,
                 target_root=resolved_target,
             )
-            notice = f"已按 {self.mode_var.get()} 规则生成方案"
+            notice = f"已按「{profile_label}」/ {self.mode_var.get()} 规则生成方案"
 
         if self.use_ai_var.get():
             ai_res = enhance_plan_with_ai(plans, self.config, root_dir=resolved_target)
@@ -1078,15 +1409,25 @@ class MainWindow(ctk.CTk):
         root_dir = self.selected_dir
         plans_snapshot = list(self.current_plans)
 
+        export_fmt = self.user_settings.auto_export_format
+
         def worker() -> None:
             report = execute_plan(root_dir, plans_snapshot, db=self.db)
-            report_path = self.config.data_dir / f"report_{report.batch_id}.md"
-            export_markdown_report(report, report_path)
-            self.after(0, lambda: self._on_execute_done(report, report_path))
+            exported: list[str] = []
+            if export_fmt in ("markdown", "both"):
+                md_path = self.config.data_dir / f"report_{report.batch_id}.md"
+                export_markdown_report(report, md_path)
+                exported.append(str(md_path))
+            if export_fmt in ("csv", "both"):
+                csv_path = self.config.data_dir / f"report_{report.batch_id}.csv"
+                export_csv_report(report, csv_path)
+                exported.append(str(csv_path))
+            summary_path = "；".join(exported) if exported else "（已在设置中关闭自动导出）"
+            self.after(0, lambda: self._on_execute_done(report, summary_path))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_execute_done(self, report: ExecutionReport, report_path: Path) -> None:
+    def _on_execute_done(self, report: ExecutionReport, report_summary: str) -> None:
         self.exec_btn.configure(state="normal", text="安全执行整理")
         self.last_report = report
         self.current_plans = []
@@ -1096,7 +1437,7 @@ class MainWindow(ctk.CTk):
             "执行完成",
             f"批次 {report.batch_id} 完成！\n"
             f"成功：{report.success_count} | 跳过：{report.skipped_count} | 失败：{report.failed_count}\n"
-            f"报告已导出：{report_path}",
+            f"报告输出：{report_summary}",
         )
         self._show_page("history")
 

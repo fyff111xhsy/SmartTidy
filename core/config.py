@@ -62,6 +62,10 @@ class AppConfig:
         return self.data_dir / "smarttidy.db"
 
     @property
+    def settings_path(self) -> Path:
+        return self.data_dir / "user_settings.json"
+
+    @property
     def has_valid_ai_key(self) -> bool:
         key = self.ai_api_key.strip()
         return bool(key) and not key.startswith("your_")

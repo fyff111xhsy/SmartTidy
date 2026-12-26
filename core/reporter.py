@@ -1,4 +1,9 @@
-"""整理报告导出（CSV / Markdown）。"""
+"""整理报告导出模块。
+
+文件作用：
+- 将 `ExecutionReport` 导出为便于归档与验收的 CSV（UTF-8-SIG，Excel 打开不乱码）或 Markdown 报告。
+- 在每次整理执行结束后由 UI 层自动调用生成批次报告到 `data/` 目录。
+"""
 
 from __future__ import annotations
 

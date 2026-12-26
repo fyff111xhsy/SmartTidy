@@ -1,4 +1,9 @@
-"""跨模块共享的数据模型契约（Member A 与 Member B 共同遵循）。"""
+"""跨模块共享的数据模型契约（core 与 ui 之间的“数据接口说明书”）。
+
+文件作用：
+- 使用标准库 `dataclass(slots=True)` 定义所有核心数据结构，降低内存占用并避免拼错字段名。
+- 成员 A（core）与成员 B（ui）只需遵守这里的字段约定，即可并行开发、互不阻塞。
+"""
 
 from __future__ import annotations
 

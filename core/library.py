@@ -1,4 +1,12 @@
-"""图书馆归档模式：只读分析现有分类目录，优先复用已有目录，缺目录时请示用户。"""
+"""图书馆归档模式核心模块（只读分析已有目录，优先复用，缺目录先请示）。
+
+文件作用：
+- `scan_library()`：只读扫描用户现有的“图书馆”目标目录，构建每个子目录的扩展名画像。
+- `_match_existing_category()`：优先按“目录已有扩展名数量”匹配，其次按“目录名关键词”匹配。
+- `generate_library_plan()`：生成归档方案；绝不改动图书馆已有文件；
+  若没有合适目录，则将 `requires_new_dir=True` 且默认 `selected=False, user_approved=False`，
+  确保在用户明确批准前不会擅自新建任何目录。
+"""
 
 from __future__ import annotations
 

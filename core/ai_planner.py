@@ -1,4 +1,10 @@
-"""AI 智能分类增强模块（兼容 DeepSeek / OpenAI 接口，默认支持 MOCK_MODE 离线降级）。"""
+"""AI 智能分类增强模块（兼容 DeepSeek / OpenAI SDK，支持离线 Mock 降级）。
+
+文件作用：
+- 当 `MOCK_MODE=false` 且配置了有效 `AI_API_KEY` 时，调用大模型对文件名进行语义化一级分类优化。
+- 隐私保护边界：仅发送文件名、扩展名与当前分类等元信息，绝不读取或上传任何文件内容。
+- 稳定性保障：任意网络异常、超时、JSON 解析失败都会自动捕获并降级为本地规则方案，确保主流程不中断。
+"""
 
 from __future__ import annotations
 

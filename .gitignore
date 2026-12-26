@@ -23,6 +23,9 @@ demo_workspace/
 demo_library/
 output_reports/
 
+# Local Developer Guide (not for GitHub)
+DEV_GUIDE.md
+
 # Build & Packaging
 build/
 dist/

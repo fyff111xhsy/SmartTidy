@@ -1,4 +1,10 @@
-"""SQLite 数据库管理：保存整理批次与操作日志（用于一键撤销 Undo）。"""
+"""SQLite 历史批次与操作日志持久化模块。
+
+文件作用：
+- 自动建表管理 `batches`（批次摘要）和 `operations`（单文件移动明细）。
+- 为“历史与撤销”页面及 `executor.undo_batch()` 提供逆序回滚数据源。
+- 数据库文件默认存放在 `data/smarttidy.db`（已加入 `.gitignore`，不会上传个人路径到仓库）。
+"""
 
 from __future__ import annotations
 
